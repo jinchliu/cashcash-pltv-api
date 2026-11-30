@@ -68,6 +68,21 @@ Response:
 >
 > **Optional fields:** Pre-loan funnel timestamps (`first_ocr_time`, `first_bind_card_time`, `first_apply_time`), counts (`login_cnt_pre_loan`, `apply_cnt_pre_loan`, `total_events_pre_loan`), and schedule details (`first_n_periods`, `first_tenor_days`, `first_period_amt`) are optional; omitting them falls back to CashCash defaults / XGBoost native missing-value splits.
 
+## Local development
+
+Python 3.11 is pinned via `.python-version` to match the Cloud Run `python:3.11-slim` image. On macOS, XGBoost also requires Homebrew `libomp`:
+
+```bash
+brew install libomp
+uv venv --python 3.11
+source .venv/bin/activate
+uv pip install -r requirements.txt
+
+MODEL_URI="gs://uts-claude-sgp-pltv-models-sg/pltv/v20261127" \
+ALLOW_UNAUTHENTICATED_LOCAL=true \
+uvicorn app.main:app --reload --port 8080
+```
+
 ## Monthly retrain & rollout workflow
 
 1. Retrain in Dataform (`dataform run --tags train` in the `cashcash` repo).
