@@ -57,16 +57,18 @@ Response:
 ```json
 {
   "uid": 100001234,
-  "pltv": 532841.12,
-  "pltv_non_negative": 532841.12,
+  "pltv": 189197.45,
+  "pltv_raw": 532841.12,
+  "pltv_non_negative": 189197.45,
+  "calibrated": true,
   "currency": "IDR",
-  "model_version": "v20261127"
+  "model_version": "v20261130"
 }
 ```
 
 > **Timestamp convention:** Naive datetimes (`"2026-11-28 09:42:15"`) are treated as WIB (`Asia/Jakarta`, UTC+7). ISO-8601 strings with explicit timezone offsets (e.g. `+07:00` or `Z`) are converted to WIB automatically.
 >
-> **Optional fields:** Pre-loan funnel timestamps (`first_ocr_time`, `first_bind_card_time`, `first_apply_time`), counts (`login_cnt_pre_loan`, `apply_cnt_pre_loan`, `total_events_pre_loan`), and schedule details (`first_n_periods`, `first_tenor_days`, `first_period_amt`) are optional; omitting them falls back to CashCash defaults / XGBoost native missing-value splits.
+> **Required fields & nullability:** All 18 request fields are required (omitting any field or passing unknown extra keys returns HTTP 422). Only `media_source`, `campaign`, `first_ocr_time`, `first_bind_card_time`, and `first_apply_time` accept explicit `null` when genuinely unattributed or absent (blank strings are normalized to `null`).
 
 ## Local development
 
@@ -78,7 +80,7 @@ uv venv --python 3.11
 source .venv/bin/activate
 uv pip install -r requirements.txt
 
-MODEL_URI="gs://uts-claude-sgp-pltv-models-sg/pltv/v20261127" \
+MODEL_URI="gs://uts-claude-sgp-pltv-models-sg/pltv/v20261130" \
 ALLOW_UNAUTHENTICATED_LOCAL=true \
 uvicorn app.main:app --reload --port 8080
 ```

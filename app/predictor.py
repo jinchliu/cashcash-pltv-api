@@ -1,3 +1,4 @@
+import bisect
 import glob
 import json
 import logging
@@ -102,6 +103,7 @@ class PltvPredictor:
         campaign_vocab: dict[str, float],
         priors: dict[str, float],
         model_version: str,
+        calibration: Optional[list[dict[str, Any]]] = None,
     ) -> None:
         self._booster = booster
         self._feature_names: list[str] = list(model_metadata["feature_names"])
@@ -116,6 +118,42 @@ class PltvPredictor:
         self._train_mean_clipped: float = float(priors["train_mean_clipped"])
         self._train_mean_te_base: float = float(priors["train_mean_te_base"])
         self.model_version = model_version
+        # Calibration knots (avg_pred -> calibrated_value), sorted by avg_pred.
+        knots = sorted(
+            (float(r["avg_pred"]), float(r["calibrated_value"])) for r in (calibration or [])
+        )
+        self._calib_x: list[float] = [k[0] for k in knots]
+        self._calib_y: list[float] = [k[1] for k in knots]
+
+    @property
+    def calibration_bins(self) -> int:
+        return len(self._calib_x)
+
+    @property
+    def is_calibrated(self) -> bool:
+        return len(self._calib_x) >= 2
+
+    def _calibrate(self, raw: float) -> float:
+        """Map a raw pLTV to calibrated pLTV using the pltv_calibration isotonic knots.
+
+        - Between knots: linear interpolation of calibrated_value over avg_pred.
+        - Below the first knot: flat at the first calibrated_value (low end is compressed).
+        - Above the last knot: scale raw by the last knot's calibrated/avg_pred ratio so
+          ranking among top users is preserved.
+        """
+        if not self.is_calibrated:
+            return raw
+        xs, ys = self._calib_x, self._calib_y
+        if raw <= xs[0]:
+            return ys[0]
+        if raw >= xs[-1]:
+            return raw * (ys[-1] / xs[-1]) if xs[-1] > 0 else ys[-1]
+        hi = bisect.bisect_right(xs, raw)
+        lo = hi - 1
+        x0, x1, y0, y1 = xs[lo], xs[hi], ys[lo], ys[hi]
+        if x1 == x0:
+            return y1
+        return y0 + (y1 - y0) * (raw - x0) / (x1 - x0)
 
     @property
     def n_features(self) -> int:
@@ -195,13 +233,30 @@ class PltvPredictor:
         if priors is None:
             raise ValueError(f"Empty priors file: {priors_files[0]}")
 
+        # Optional isotonic calibration map exported from dataform.pltv_calibration.
+        calibration: list[dict[str, Any]] = []
+        for cf in sorted(glob.glob(str(metadata_dir / "calibration*.json"))):
+            with open(cf, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        calibration.append(json.loads(line))
+        if calibration and len(calibration) < 2:
+            raise ValueError("Calibration map must contain at least 2 bins.")
+        ys = [float(r["calibrated_value"]) for r in sorted(calibration, key=lambda r: float(r["avg_pred"]))]
+        if any(b < a for a, b in zip(ys, ys[1:])):
+            raise ValueError("Calibration map calibrated_value must be non-decreasing in avg_pred.")
+
         logger.info(
-            "Loaded PltvPredictor version=%s features=%d vocab=%d train_mean_clipped=%.2f",
+            "Loaded PltvPredictor version=%s features=%d vocab=%d train_mean_clipped=%.2f calibration_bins=%d",
             inferred_version,
             len(model_metadata["feature_names"]),
             len(campaign_vocab),
             float(priors["train_mean_clipped"]),
+            len(calibration),
         )
+        if not calibration:
+            logger.warning("No calibration*.json found under %s; returning raw pLTV as pltv.", metadata_dir)
         return cls(
             booster=booster,
             model_metadata=model_metadata,
@@ -209,6 +264,7 @@ class PltvPredictor:
             campaign_vocab=campaign_vocab,
             priors=priors,
             model_version=inferred_version,
+            calibration=calibration,
         )
 
     def _build_feature_row(self, inst: PltvInstance) -> dict[str, Any]:
@@ -221,12 +277,12 @@ class PltvPredictor:
         bind_dt = _to_wib_naive(inst.first_bind_card_time) if inst.first_bind_card_time else None
         apply_dt = _to_wib_naive(inst.first_apply_time) if inst.first_apply_time else None
 
-        os_val = inst.os.lower() if inst.os is not None else "unknown"
+        os_val = inst.os.lower()
         media_source_val = (
             inst.media_source if inst.media_source is not None else "unattributed"
         )
 
-        if inst.campaign is None:
+        if inst.campaign is None or inst.campaign == "unattributed":
             campaign_val = "unattributed"
         elif inst.campaign in self._exact_campaigns:
             campaign_val = inst.campaign
@@ -239,12 +295,9 @@ class PltvPredictor:
         contract_repay = float(inst.first_contract_repay)
         markup_rate = (contract_repay - loan_amt) / loan_amt if loan_amt != 0.0 else None
 
-        if inst.first_period_amt_ratio is not None:
-            period_amt_ratio: Optional[float] = float(inst.first_period_amt_ratio)
-        elif inst.first_period_amt is not None and contract_repay != 0.0:
-            period_amt_ratio = float(inst.first_period_amt) / contract_repay
-        else:
-            period_amt_ratio = None
+        period_amt_ratio: Optional[float] = (
+            float(inst.first_period_amt) / contract_repay if contract_repay != 0.0 else None
+        )
 
         mins_to_ocr = (
             max(_bq_datetime_diff_second(ocr_dt, reg_dt) / 60.0, 0.0)
@@ -286,9 +339,7 @@ class PltvPredictor:
             "first_contract_repay": contract_repay,
             "first_markup_rate": markup_rate,
             "first_n_periods": float(inst.first_n_periods),
-            "first_tenor_days": (
-                float(inst.first_tenor_days) if inst.first_tenor_days is not None else None
-            ),
+            "first_tenor_days": float(inst.first_tenor_days),
             "first_period_amt_ratio": period_amt_ratio,
             "first_loan_hour_wib": float(loan_dt.hour),
             "first_loan_dayofweek_wib": float(_bq_dayofweek(loan_dt)),
@@ -345,13 +396,15 @@ class PltvPredictor:
 
         results: list[PltvPrediction] = []
         for inst, centered in zip(instances, centered_preds):
-            raw_pltv = float(centered) + self._train_mean_clipped
-            pltv = _bq_round_2(raw_pltv)
+            raw_pltv = _bq_round_2(float(centered) + self._train_mean_clipped)
+            pltv = _bq_round_2(self._calibrate(raw_pltv))
             results.append(
                 PltvPrediction(
                     uid=inst.uid,
                     pltv=pltv,
+                    pltv_raw=raw_pltv,
                     pltv_non_negative=max(0.0, pltv),
+                    calibrated=self.is_calibrated,
                     currency="IDR",
                     model_version=self.model_version,
                 )

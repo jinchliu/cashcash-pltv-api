@@ -4,9 +4,9 @@
 Checks:
   1. GET /health returns 200 and expected feature count.
   2. Auth enforcement: missing or invalid X-API-Key returns 401.
-  3. 100-row parity: raw business fields sent to POST /predict match BigQuery
+  3. 100-row parity: raw business fields sent to POST /predict pltv_raw matches BigQuery
      uts-claude-sgp.dataform.user_pltv.pltv within <= 0.01 IDR.
-  4. POST /predict/single (both full and minimal payloads) + warm latency stats.
+  4. POST /predict/single (warm latency stats + strict schema validation & explicit-null handling).
 """
 
 import argparse
@@ -219,10 +219,10 @@ def main() -> int:
     diffs = []
     mismatches = []
     for row, pred in zip(rows, preds):
-        diff = abs(pred["pltv"] - row["bq_pltv"])
+        diff = abs(pred["pltv_raw"] - row["bq_pltv"])
         diffs.append(diff)
         if diff > 0.01:
-            mismatches.append((row["uid"], row["bq_pltv"], pred["pltv"], diff))
+            mismatches.append((row["uid"], row["bq_pltv"], pred["pltv_raw"], diff))
 
     max_diff = max(diffs)
     mean_diff = statistics.mean(diffs)
@@ -252,7 +252,7 @@ def main() -> int:
         f"[4/5] 10x warm POST /predict/single -> p50={p50:.0f} ms, p95={p95:.0f} ms, max={max(latencies_sorted):.0f} ms"
     )
 
-    minimal_payload = {
+    incomplete_payload = {
         "uid": instances[0]["uid"],
         "os": instances[0]["os"],
         "media_source": instances[0]["media_source"],
@@ -263,14 +263,33 @@ def main() -> int:
         "first_loan_amount": instances[0]["first_loan_amount"],
         "first_contract_repay": instances[0]["first_contract_repay"],
     }
-    c_min, r_min, ms_min = http_json(
+    c_inc, r_inc, _ = http_json(
         f"{base}/predict/single",
         method="POST",
-        body=minimal_payload,
+        body=incomplete_payload,
         headers={"X-API-Key": api_key},
     )
-    print(f"[5/5] Minimal payload POST /predict/single -> HTTP {c_min} ({ms_min:.0f} ms): {r_min}")
-    assert c_min == 200 and r_min["pltv_non_negative"] >= 0
+    assert c_inc == 422, f"Expected 422 for incomplete payload, got HTTP {c_inc}: {r_inc}"
+
+    nullable_payload = {
+        **instances[0],
+        "media_source": None,
+        "campaign": None,
+        "first_ocr_time": None,
+        "first_bind_card_time": None,
+        "first_apply_time": None,
+    }
+    c_null, r_null, ms_null = http_json(
+        f"{base}/predict/single",
+        method="POST",
+        body=nullable_payload,
+        headers={"X-API-Key": api_key},
+    )
+    print(
+        f"[5/5] Strict validation -> incomplete: HTTP {c_inc}, "
+        f"explicit nulls: HTTP {c_null} ({ms_null:.0f} ms): {r_null}"
+    )
+    assert c_null == 200 and r_null["pltv_non_negative"] >= 0
 
     print("\nALL CHECKS PASSED!")
     return 0

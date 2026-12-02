@@ -4,12 +4,12 @@ set -euo pipefail
 # Deploy CashCash Conversion pLTV FastAPI service to Cloud Run (asia-southeast1).
 #
 # Usage:
-#   ./scripts/deploy.sh [v20261127]
+#   ./scripts/deploy.sh [v20261130]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-VERSION="${1:-v20261127}"
+VERSION="${1:-v20261130}"
 PROJECT="${PROJECT:-uts-claude-sgp}"
 REGION="${REGION:-asia-southeast1}"
 SERVICE="${SERVICE:-cashcash-pltv-api}"

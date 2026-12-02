@@ -100,6 +100,7 @@ def health(predictor: PltvPredictor = Depends(_get_predictor)) -> HealthResponse
         model_version=predictor.model_version,
         n_features=predictor.n_features,
         campaign_vocab_size=predictor.campaign_vocab_size,
+        calibration_bins=predictor.calibration_bins,
     )
 
 

@@ -36,6 +36,14 @@ EXPORT DATA OPTIONS(
   overwrite = true
 ) AS
 SELECT * FROM \`${PROJECT}.${BQ_DATASET}.pltv_priors\`;
+
+EXPORT DATA OPTIONS(
+  uri = '${US_PREFIX}/metadata/calibration-*.json',
+  format = 'JSON',
+  overwrite = true
+) AS
+SELECT bin, users_cnt, avg_pred, avg_actual, calibrated_value
+FROM \`${PROJECT}.${BQ_DATASET}.pltv_calibration\`;
 "
 
 echo "Syncing ${US_PREFIX} -> ${SG_PREFIX}"
